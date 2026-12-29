@@ -1,4 +1,4 @@
-name: Release Arch Package
+name: Release Packages
 
 on:
   push:
@@ -10,16 +10,15 @@ permissions:
   contents: write
 
 jobs:
-  build-arch-package:
-    name: Build Arch Linux Package (x86_64)
+  build-arch:
+    name: Build Arch / CachyOS Package (.pkg.tar.zst)
     runs-on: ubuntu-latest
     container:
       image: archlinux:base-devel
 
     steps:
       - name: Install build dependencies
-        run: |
-          pacman -Syu --noconfirm --needed git nftables
+        run: pacman -Syu --noconfirm --needed git nftables
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -27,9 +26,8 @@ jobs:
       - name: Build .pkg.tar.zst via makepkg
         run: |
           useradd -m builder
-          mkdir -p /tmp/pkgbuild /tmp/out
+          mkdir -p /tmp/pkgbuild dist-arch
           PKGVER=$(awk -F= '/^pkgver=/{print $2}' aur/PKGBUILD)
-          echo "PKGVER=$PKGVER" >> "$GITHUB_ENV"
 
           tar --exclude='.git' --exclude='build' \
               --transform "s,^\.,ggdpi-${PKGVER}," \
@@ -40,16 +38,99 @@ jobs:
           su - builder -c "cd /tmp/pkgbuild && makepkg -f --skipinteg"
 
           PKG_FILE=$(ls /tmp/pkgbuild/ggdpi-${PKGVER}-*-x86_64.pkg.tar.zst | head -n 1)
-          cp "$PKG_FILE" /tmp/out/
-          cp "$PKG_FILE" /tmp/out/ggdpi-x86_64.pkg.tar.zst
-          (cd /tmp/out && sha256sum ggdpi-*.pkg.tar.zst > SHA256SUMS.txt)
-          ls -lh /tmp/out
+          cp "$PKG_FILE" dist-arch/
+          cp "$PKG_FILE" dist-arch/ggdpi-x86_64.pkg.tar.zst
+          ls -lh dist-arch
+
+      - name: Upload Arch package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-pkg
+          path: dist-arch/
+
+  build-deb-and-portable:
+    name: Build Debian/Ubuntu (.deb) & Portable Tarball
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build, test, and package .deb + portable .tar.gz
+        run: |
+          PKGVER=$(awk -F= '/^pkgver=/{print $2}' aur/PKGBUILD)
+          make CFLAGS="-O2 -Werror"
+          make test CFLAGS="-O2 -Werror"
+
+          mkdir -p dist-linux stage-deb stage-tar
+
+          # 1. Debian / Ubuntu .deb package
+          make DESTDIR="$(pwd)/stage-deb" PREFIX=/usr UNITDIR=/usr/lib/systemd/system install-all
+          mkdir -p stage-deb/DEBIAN
+          cat > stage-deb/DEBIAN/control <<EOF
+          Package: ggdpi
+          Version: ${PKGVER}
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Maintainer: burraksu61 <burraksu61@users.noreply.github.com>
+          Depends: libc6, nftables | iptables
+          Recommends: python3, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1, polkitd | policykit-1
+          Homepage: https://github.com/burraksu61/ggdpi
+          Description: Lightweight zero-dependency Linux NFQUEUE DPI bypass CLI and GTK4 GUI
+           Bypasses ISP Deep Packet Inspection (DPI) using TLS ClientHello/SNI
+           fragmentation, low-TTL/wrong-checksum fake packet injection, HTTP Host
+           header perturbation, DNS redirection, and QUIC fallback.
+          EOF
+          printf '/etc/conf.d/ggdpi\n' > stage-deb/DEBIAN/conffiles
+          dpkg-deb --build --root-owner-group stage-deb "dist-linux/ggdpi_${PKGVER}_amd64.deb"
+          cp "dist-linux/ggdpi_${PKGVER}_amd64.deb" dist-linux/ggdpi-amd64.deb
+
+          # 2. Portable Linux x86_64 tarball (/usr/local prefix + polkit + systemd)
+          make DESTDIR="$(pwd)/stage-tar" PREFIX=/usr/local UNITDIR=/etc/systemd/system install-all
+          tar -C stage-tar -czf "dist-linux/ggdpi-${PKGVER}-linux-x86_64.tar.gz" .
+          cp "dist-linux/ggdpi-${PKGVER}-linux-x86_64.tar.gz" dist-linux/ggdpi-linux-x86_64.tar.gz
+          ls -lh dist-linux
+
+      - name: Upload Debian & portable artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-pkg
+          path: dist-linux/
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [ build-arch, build-deb-and-portable ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum ggdpi* > SHA256SUMS.txt
+          ls -lh
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            ### Hızlı Kurulum (Tek Satır / One-Line Install)
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/burraksu61/ggdpi/main/install.sh | bash
+            ```
+
+            ### Doğrudan İndirme / Direct Downloads
+            - **CachyOS / Arch Linux:** `ggdpi-x86_64.pkg.tar.zst` → `sudo pacman -U ggdpi-x86_64.pkg.tar.zst`
+            - **Ubuntu / Debian / Mint:** `ggdpi-amd64.deb` → çift tıkla veya `sudo apt install ./ggdpi-amd64.deb`
+            - **Diğer Linux Dağıtımları:** `ggdpi-linux-x86_64.tar.gz`
           files: |
-            /tmp/out/ggdpi-*.pkg.tar.zst
-            /tmp/out/SHA256SUMS.txt
+            dist/ggdpi*
+            dist/SHA256SUMS.txt

@@ -1,7 +1,20 @@
 # ggdpi
 
 [![Build & Test](https://github.com/burraksu61/ggdpi/actions/workflows/build.yml/badge.svg)](https://github.com/burraksu61/ggdpi/actions/workflows/build.yml)
+[![Latest Release](https://img.shields.io/github/v/release/burraksu61/ggdpi?label=Release&color=10b981)](https://github.com/burraksu61/ggdpi/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+### ⬇️ İndir & Kur / Download & Install
+
+[![CachyOS / Arch Linux İndir](https://img.shields.io/badge/CachyOS%20%2F%20Arch%20Linux-Download%20.pkg.tar.zst-1793d1?style=for-the-badge&logo=archlinux&logoColor=white)](https://github.com/burraksu61/ggdpi/releases/latest/download/ggdpi-x86_64.pkg.tar.zst)
+[![Ubuntu / Debian İndir](https://img.shields.io/badge/Ubuntu%20%2F%20Debian-Download%20.deb-e95420?style=for-the-badge&logo=ubuntu&logoColor=white)](https://github.com/burraksu61/ggdpi/releases/latest/download/ggdpi-amd64.deb)
+[![GitHub Releases](https://img.shields.io/badge/GitHub%20Releases-All%20Packages-10b981?style=for-the-badge&logo=github&logoColor=white)](https://github.com/burraksu61/ggdpi/releases/latest)
+
+**Tek tık / tek satır otomatik kurulum (CachyOS, Arch, Ubuntu, Debian, diğer Linux):**
+```bash
+curl -fsSL https://raw.githubusercontent.com/burraksu61/ggdpi/main/install.sh | bash
+```
+*(Kaldırmak için: `curl -fsSL https://raw.githubusercontent.com/burraksu61/ggdpi/main/install.sh | bash -s -- --uninstall`)*
 
 [Türkçe](#türkçe) | [English](#english)
 
@@ -32,16 +45,23 @@
   - **QUIC / UDP 443 Fallback (`--block-quic`)**: Tarayıcı ve Discord'un beklemeden TCP 443'e düşmesini sağlar (sesli sohbet portlarını etkilemez).
 - **Hazır Profiller**: `--preset superonline`, `--preset superonline-ttl`, `--preset turktelekom`, `--preset minimal`.
 
-### CachyOS / Arch Linux Kurulumu
+### CachyOS / Arch Linux & Ubuntu / Debian Kurulumu
 
-**Tek komutla hazır Arch paketi (GitHub Releases — derleme gerekmez):**
+**1. Otomatik Tek Satır Kurucu (Önerilen — GUI, ikon, Polkit ve servis dahil):**
 
 ```bash
-sudo pacman -U https://github.com/burraksu61/ggdpi/releases/latest/download/ggdpi-x86_64.pkg.tar.zst
+curl -fsSL https://raw.githubusercontent.com/burraksu61/ggdpi/main/install.sh | bash
 ```
-*(Kaldırmak için: `sudo pacman -R ggdpi`. Kurulumda CLI + `ggdpi-gui` uygulama menüsü ikonu + `systemd` servisi + Polkit politikası birlikte gelir.)*
 
-**Kaynak koddan `makepkg` veya `make` ile kurulum:**
+**2. Hazır Paket İndirerek Kurulum (Derleme gerekmez):**
+
+- **CachyOS / Arch Linux:** Yukarıdaki **CachyOS / Arch İndir** butonuna tıkla veya doğrudan kur:
+  ```bash
+  sudo pacman -U https://github.com/burraksu61/ggdpi/releases/latest/download/ggdpi-x86_64.pkg.tar.zst
+  ```
+- **Ubuntu / Debian / Linux Mint:** Yukarıdaki **Ubuntu / Debian İndir (`.deb`)** butonuna tıkla, inen dosyaya çift tıklayıp **Kur**'a bas (veya `sudo apt install ./ggdpi-amd64.deb`).
+
+**3. Kaynak koddan derleyerek kurulum:**
 
 ```bash
 sudo pacman -S --needed base-devel nftables git
@@ -118,14 +138,18 @@ sudo systemctl enable --now ggdpi
   - Automatic port-53 DNS DNAT redirection (`--dns-addr`, `--dns-port`) with IPv6 port-53 leak guard and `systemd-resolved` cache flushing.
   - Instant TCP 443 fallback via `--block-quic` (UDP 443 reject; does not affect Discord voice ports).
 
-### Build & Install (CachyOS / Arch Linux)
+### Build & Install (Linux)
 
-**One-command prebuilt Arch package (GitHub Releases):**
+**One-line automatic installer (Arch / CachyOS / Ubuntu / Debian):**
 
 ```bash
-sudo pacman -U https://github.com/burraksu61/ggdpi/releases/latest/download/ggdpi-x86_64.pkg.tar.zst
+curl -fsSL https://raw.githubusercontent.com/burraksu61/ggdpi/main/install.sh | bash
 ```
-*(Uninstall with `sudo pacman -R ggdpi`. Includes CLI, `ggdpi-gui` launcher/icon, `systemd` service, and Polkit policy. `aur/PKGBUILD` is also ready for AUR once registrations reopen.)*
+
+**Or download prebuilt packages directly from [GitHub Releases](https://github.com/burraksu61/ggdpi/releases/latest):**
+
+- **Arch / CachyOS:** `sudo pacman -U https://github.com/burraksu61/ggdpi/releases/latest/download/ggdpi-x86_64.pkg.tar.zst`
+- **Ubuntu / Debian / Mint:** Download `ggdpi-amd64.deb` and double-click to install (or `sudo apt install ./ggdpi-amd64.deb`)
 
 **From source:**
 
