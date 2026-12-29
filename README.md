@@ -34,15 +34,14 @@
 
 ### CachyOS / Arch Linux Kurulumu
 
-**AUR üzerinden (`paru` / `yay` ile tek komut):**
+**Tek komutla hazır Arch paketi (GitHub Releases — derleme gerekmez):**
 
 ```bash
-paru -S ggdpi
-# veya:
-yay -S ggdpi
+sudo pacman -U https://github.com/burraksu61/ggdpi/releases/latest/download/ggdpi-x86_64.pkg.tar.zst
 ```
+*(Kaldırmak için: `sudo pacman -R ggdpi`. Kurulumda CLI + `ggdpi-gui` uygulama menüsü ikonu + `systemd` servisi + Polkit politikası birlikte gelir.)*
 
-**Kaynak koddan derleyerek kurulum:**
+**Kaynak koddan `makepkg` veya `make` ile kurulum:**
 
 ```bash
 sudo pacman -S --needed base-devel nftables git
@@ -51,6 +50,8 @@ cd ggdpi
 make
 make test
 ```
+
+*(AUR hesap kayıtları tekrar açıldığında [aur/PKGBUILD](aur/PKGBUILD) üzerinden `paru -S ggdpi` desteği de eklenecektir.)*
 
 **Uygulama menüsüne (tek tıkla GUI) eklemek için (root gerekmez):**
 
@@ -119,13 +120,12 @@ sudo systemctl enable --now ggdpi
 
 ### Build & Install (CachyOS / Arch Linux)
 
-**From AUR (`paru` / `yay`):**
+**One-command prebuilt Arch package (GitHub Releases):**
 
 ```bash
-paru -S ggdpi
-# or:
-yay -S ggdpi
+sudo pacman -U https://github.com/burraksu61/ggdpi/releases/latest/download/ggdpi-x86_64.pkg.tar.zst
 ```
+*(Uninstall with `sudo pacman -R ggdpi`. Includes CLI, `ggdpi-gui` launcher/icon, `systemd` service, and Polkit policy. `aur/PKGBUILD` is also ready for AUR once registrations reopen.)*
 
 **From source:**
 
@@ -146,9 +146,9 @@ sudo make install-gui
 
 ```text
 ggdpi/
-├── .github/workflows/build.yml  # CI workflow (GCC + Clang + ASan/UBSan + GUI check)
+├── .github/workflows/           # CI (GCC + Clang + ASan) & Release (Arch .pkg.tar.zst)
 ├── assets/                      # ggdpi SVG application icon
-├── aur/                         # Arch User Repository (AUR) PKGBUILD
+├── aur/                         # Arch Linux PKGBUILD
 ├── desktop/                     # Application menu .desktop launcher
 ├── gui/                         # GTK4 + Libadwaita one-click GUI (live speed + dark/light mode)
 ├── include/                     # Modular C11 headers
