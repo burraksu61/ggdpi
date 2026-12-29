@@ -244,12 +244,13 @@ CUSTOM_CSS = """
 
 
 def find_ggdpi_binary() -> str | None:
-    """Locate the compiled ggdpi binary (local build first, then system paths)."""
+    """Locate the compiled ggdpi binary (local build, same bin dir, then system paths)."""
     script_dir = Path(__file__).resolve().parent
     candidates = [
         script_dir.parent / "build" / "ggdpi",
-        Path("/usr/local/bin/ggdpi"),
+        script_dir / "ggdpi",
         Path("/usr/bin/ggdpi"),
+        Path("/usr/local/bin/ggdpi"),
     ]
     for path in candidates:
         if path.is_file() and os.access(path, os.X_OK):

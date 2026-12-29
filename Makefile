@@ -11,7 +11,7 @@ WARNFLAGS  = -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion \
 STDFLAGS   = -std=c11 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE
 INCFLAGS   = -Iinclude
 
-ALL_CFLAGS = $(STDFLAGS) $(WARNFLAGS) $(INCFLAGS) $(CFLAGS)
+ALL_CFLAGS = $(STDFLAGS) $(WARNFLAGS) $(INCFLAGS) $(CPPFLAGS) $(CFLAGS)
 LDFLAGS   ?=
 
 TARGET      = build/ggdpi
@@ -28,8 +28,8 @@ CORE_SRCS = src/checksum.c \
 CORE_OBJS = $(patsubst src/%.c,build/%.o,$(CORE_SRCS))
 MAIN_OBJ  = build/main.o
 
-.PHONY: all test test-asan clean install uninstall install-gui uninstall-gui \
-        install-user-desktop install-systemd uninstall-systemd
+.PHONY: all test test-asan clean install uninstall install-gui install-gui-files uninstall-gui \
+        install-user-desktop install-systemd install-systemd-files uninstall-systemd install-all
 
 all: $(TARGET)
 
@@ -59,12 +59,17 @@ install: $(TARGET)
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/ggdpi
 
-install-gui: install
+install-gui-files:
 	install -Dm755 gui/ggdpi-gui $(DESTDIR)$(BINDIR)/ggdpi-gui
 	install -Dm644 assets/ggdpi.svg $(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/ggdpi.svg
-	install -Dm644 desktop/org.ggdpi.GUI.desktop $(DESTDIR)$(DATADIR)/applications/org.ggdpi.GUI.desktop
-	install -Dm644 polkit/org.ggdpi.policy $(DESTDIR)$(POLKITDIR)/org.ggdpi.policy
+	@mkdir -p $(DESTDIR)$(DATADIR)/applications $(DESTDIR)$(POLKITDIR)
+	sed 's|/usr/local/bin|$(BINDIR)|g' desktop/org.ggdpi.GUI.desktop > $(DESTDIR)$(DATADIR)/applications/org.ggdpi.GUI.desktop
+	chmod 644 $(DESTDIR)$(DATADIR)/applications/org.ggdpi.GUI.desktop
+	sed 's|/usr/local/bin|$(BINDIR)|g' polkit/org.ggdpi.policy > $(DESTDIR)$(POLKITDIR)/org.ggdpi.policy
+	chmod 644 $(DESTDIR)$(POLKITDIR)/org.ggdpi.policy
 	@echo "Installed ggdpi-gui, icon, desktop launcher, and polkit policy."
+
+install-gui: install install-gui-files
 
 uninstall-gui:
 	rm -f $(DESTDIR)$(BINDIR)/ggdpi-gui
@@ -81,10 +86,18 @@ install-user-desktop: $(TARGET)
 	chmod 644 "$(HOME)/.local/share/applications/org.ggdpi.GUI.desktop"
 	@echo "Installed user desktop launcher: $(HOME)/.local/share/applications/org.ggdpi.GUI.desktop"
 
-install-systemd: install
-	install -Dm644 systemd/ggdpi.service $(DESTDIR)$(UNITDIR)/ggdpi.service
+install-systemd-files:
+	@mkdir -p $(DESTDIR)$(UNITDIR)
+	sed 's|/usr/local/bin|$(BINDIR)|g' systemd/ggdpi.service > $(DESTDIR)$(UNITDIR)/ggdpi.service
+	chmod 644 $(DESTDIR)$(UNITDIR)/ggdpi.service
 	@echo "Installed systemd unit to $(DESTDIR)$(UNITDIR)/ggdpi.service"
 	@echo "Run: sudo systemctl daemon-reload && sudo systemctl enable --now ggdpi"
+
+install-systemd: install install-systemd-files
+
+install-all: install install-gui-files install-systemd-files
+	install -Dm644 systemd/ggdpi.conf $(DESTDIR)/etc/conf.d/ggdpi
+	install -Dm644 LICENSE $(DESTDIR)$(DATADIR)/licenses/ggdpi/LICENSE
 
 uninstall-systemd:
 	rm -f $(DESTDIR)$(UNITDIR)/ggdpi.service

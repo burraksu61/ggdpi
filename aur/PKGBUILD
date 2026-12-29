@@ -1,0 +1,34 @@
+# Maintainer: burraksu61 <burraksu61@users.noreply.github.com>
+pkgname=ggdpi
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Lightweight zero-dependency Linux NFQUEUE DPI bypass CLI and one-click GTK4 GUI"
+arch=('x86_64' 'aarch64')
+url="https://github.com/burraksu61/ggdpi"
+license=('MIT')
+depends=('glibc' 'nftables')
+optdepends=(
+    'python-gobject: for ggdpi-gui desktop application'
+    'gtk4: for ggdpi-gui desktop application'
+    'libadwaita: for ggdpi-gui desktop application'
+    'polkit: for one-click pkexec privilege elevation in ggdpi-gui'
+    'iptables-nft: optional iptables firewall backend'
+)
+backup=('etc/conf.d/ggdpi')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "$pkgname-$pkgver"
+    make
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    make test
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    make DESTDIR="$pkgdir" PREFIX=/usr UNITDIR=/usr/lib/systemd/system install-all
+}

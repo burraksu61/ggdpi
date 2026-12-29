@@ -34,6 +34,16 @@
 
 ### CachyOS / Arch Linux Kurulumu
 
+**AUR üzerinden (`paru` / `yay` ile tek komut):**
+
+```bash
+paru -S ggdpi
+# veya:
+yay -S ggdpi
+```
+
+**Kaynak koddan derleyerek kurulum:**
+
 ```bash
 sudo pacman -S --needed base-devel nftables git
 git clone https://github.com/burraksu61/ggdpi.git
@@ -109,6 +119,16 @@ sudo systemctl enable --now ggdpi
 
 ### Build & Install (CachyOS / Arch Linux)
 
+**From AUR (`paru` / `yay`):**
+
+```bash
+paru -S ggdpi
+# or:
+yay -S ggdpi
+```
+
+**From source:**
+
 ```bash
 sudo pacman -S --needed base-devel nftables git
 git clone https://github.com/burraksu61/ggdpi.git
@@ -128,6 +148,7 @@ sudo make install-gui
 ggdpi/
 ├── .github/workflows/build.yml  # CI workflow (GCC + Clang + ASan/UBSan + GUI check)
 ├── assets/                      # ggdpi SVG application icon
+├── aur/                         # Arch User Repository (AUR) PKGBUILD
 ├── desktop/                     # Application menu .desktop launcher
 ├── gui/                         # GTK4 + Libadwaita one-click GUI (live speed + dark/light mode)
 ├── include/                     # Modular C11 headers

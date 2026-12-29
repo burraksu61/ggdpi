@@ -8,6 +8,12 @@ ggdpi
 test_ggdpi
 test_ggdpi_asan
 
+# Arch / makepkg build outputs
+aur/pkg/
+aur/src/
+aur/*.tar.*
+aur/*.pkg.tar.*
+
 # Python bytecode
 __pycache__/
 *.py[cod]
