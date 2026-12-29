@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=ggdpi
+GenericName=DPI Bypass
+Comment=Tek tıkla Linux NFQUEUE DPI aşım aracı (canlı hız + gece/aydınlık mod)
+Comment[en]=One-click Linux NFQUEUE DPI circumvention tool
+Exec=/usr/local/bin/ggdpi-gui
+Icon=ggdpi
+Terminal=false
+Categories=Network;Utility;
+Keywords=ggdpi;dpi;goodbyedpi;superonline;turktelekom;discord;nftables;bypass;network;
+StartupNotify=true
+StartupWMClass=org.ggdpi.GUI

@@ -1,0 +1,40 @@
+name: Build & Test
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    name: Build (${{ matrix.compiler }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [ gcc, clang ]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compiler version
+        run: ${{ matrix.compiler }} --version
+
+      - name: Build binary (warnings as errors)
+        run: make CC=${{ matrix.compiler }} CFLAGS="-O2 -g -Werror"
+
+      - name: Run unit tests
+        run: make test CC=${{ matrix.compiler }} CFLAGS="-O2 -g -Werror"
+
+      - name: Run unit tests with ASan + UBSan
+        run: make test-asan CC=${{ matrix.compiler }}
+
+      - name: Verify CLI dry-run, help output & GUI syntax
+        run: |
+          ./build/ggdpi --version
+          ./build/ggdpi --help > /dev/null
+          ./build/ggdpi --preset superonline --dry-run
+          ./build/ggdpi --preset turktelekom --firewall iptables --dry-run
+          python3 -m py_compile gui/ggdpi-gui

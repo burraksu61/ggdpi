@@ -1,0 +1,33 @@
+[Unit]
+Description=ggdpi - Lightweight Linux NFQUEUE DPI Circumvention Service
+Documentation=https://github.com/burraksu61/ggdpi
+After=network-online.target nftables.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment="GGDPI_ARGS=--preset superonline"
+EnvironmentFile=-/etc/conf.d/ggdpi
+ExecStart=/usr/local/bin/ggdpi $GGDPI_ARGS
+ExecStopPost=-/usr/bin/nft delete table inet ggdpi
+
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=10s
+Restart=on-failure
+RestartSec=3s
+
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

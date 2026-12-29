@@ -1,0 +1,1349 @@
+#!/usr/bin/env python3
+"""
+ggdpi-gui: Lightweight GTK4 + Libadwaita one-click desktop interface for ggdpi
+with live network speed telemetry and dark/light theme switcher.
+"""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+
+APP_ID = "org.ggdpi.GUI"
+APP_VERSION = "0.2.0"
+CONFIG_DIR = Path.home() / ".config" / "ggdpi"
+CONFIG_FILE = CONFIG_DIR / "gui.json"
+
+PRESETS = [
+    (
+        "superonline",
+        "Superonline (Önerilen)",
+        "TTL 4 + Wrong Checksum · 2B parçalama · Ters sıra · Temiz DNS + QUIC",
+        {
+            "split": True,
+            "split_pos": "2",
+            "disorder": True,
+            "fake": True,
+            "fake_ttl": 4,
+            "wrong_checksum": True,
+            "http_host_case": True,
+            "http_host_space": True,
+            "dns_mode": "opendns",
+            "block_quic": True,
+        },
+    ),
+    (
+        "superonline-ttl",
+        "Superonline (Sadece TTL 3)",
+        "TTL 3 (geçerli checksum) · 2B parçalama · Ters sıra · Temiz DNS + QUIC",
+        {
+            "split": True,
+            "split_pos": "2",
+            "disorder": True,
+            "fake": True,
+            "fake_ttl": 3,
+            "wrong_checksum": False,
+            "http_host_case": True,
+            "http_host_space": True,
+            "dns_mode": "opendns",
+            "block_quic": True,
+        },
+    ),
+    (
+        "turktelekom",
+        "Türk Telekom",
+        "TTL 5 · 2B parçalama · HTTP Host · Temiz DNS (Discord dahil) + QUIC",
+        {
+            "split": True,
+            "split_pos": "2",
+            "disorder": False,
+            "fake": True,
+            "fake_ttl": 5,
+            "wrong_checksum": False,
+            "http_host_case": True,
+            "http_host_space": True,
+            "dns_mode": "opendns",
+            "block_quic": True,
+        },
+    ),
+    (
+        "minimal",
+        "Minimal (Hafif)",
+        "Yalnızca 2B parçalama · HTTP Host büyük/küçük harf (DNS değişmez)",
+        {
+            "split": True,
+            "split_pos": "2",
+            "disorder": False,
+            "fake": False,
+            "fake_ttl": 4,
+            "wrong_checksum": False,
+            "http_host_case": True,
+            "http_host_space": False,
+            "dns_mode": "off",
+            "block_quic": False,
+        },
+    ),
+    (
+        "custom",
+        "Özel Ayarlar",
+        "Gelişmiş ayarlardan seçilen manuel kombinasyon",
+        None,
+    ),
+]
+
+DNS_OPTIONS = [
+    ("opendns", "OpenDNS (208.67.222.222:5353 — Önerilen)", "208.67.222.222", 5353),
+    ("yandex", "Yandex Alt-Port (77.88.8.8:1253)", "77.88.8.8", 1253),
+    ("cloudflare", "Cloudflare (1.1.1.1:53)", "1.1.1.1", 53),
+    ("off", "Kapalı (Sistem DNS'ini kullan)", "", 0),
+]
+
+SPLIT_POS_OPTIONS = [
+    ("2", "İlk 2 byte (Varsayılan)"),
+    ("sni", "SNI başlangıcı (sni)"),
+    ("midsni", "SNI ortası (midsni)"),
+]
+
+FIREWALL_OPTIONS = [
+    ("auto", "Otomatik (nftables öncelikli)"),
+    ("nftables", "nftables"),
+    ("iptables", "iptables"),
+]
+
+THEME_OPTIONS = [
+    ("system", "Sistem Teması"),
+    ("dark", "Gece Modu"),
+    ("light", "Aydınlık Mod"),
+]
+
+VIRTUAL_IFACE_PREFIXES = ("lo", "docker", "veth", "br-", "virbr", "cni-", "podman")
+
+CUSTOM_CSS = """
+.hero-card {
+    border-radius: 18px;
+    padding: 22px 20px 18px 20px;
+}
+
+.power-btn {
+    min-width: 112px;
+    min-height: 112px;
+    border-radius: 999px;
+    transition: all 200ms ease;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+
+.power-btn-idle {
+    background: linear-gradient(145deg, #0ea5e9, #2563eb);
+    color: #ffffff;
+}
+
+.power-btn-idle:hover {
+    background: linear-gradient(145deg, #38bdf8, #3b82f6);
+    box-shadow: 0 8px 26px rgba(37, 99, 235, 0.42);
+}
+
+.power-btn-connecting {
+    background: linear-gradient(145deg, #f59e0b, #d97706);
+    color: #ffffff;
+}
+
+.power-btn-active {
+    background: linear-gradient(145deg, #10b981, #059669);
+    color: #ffffff;
+    box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.22), 0 8px 26px rgba(5, 150, 105, 0.45);
+}
+
+.power-btn-active:hover {
+    background: linear-gradient(145deg, #ef4444, #dc2626);
+    box-shadow: 0 0 0 6px rgba(239, 68, 68, 0.20), 0 8px 24px rgba(220, 38, 38, 0.42);
+}
+
+.status-title {
+    font-size: 18px;
+    font-weight: 700;
+}
+
+.status-pill {
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.status-pill-idle {
+    background-color: alpha(@window_fg_color, 0.09);
+    color: alpha(@window_fg_color, 0.72);
+}
+
+.status-pill-connecting {
+    background-color: rgba(217, 119, 6, 0.16);
+    color: #d97706;
+}
+
+.status-pill-active {
+    background-color: rgba(16, 185, 129, 0.16);
+    color: #059669;
+}
+
+.speed-card {
+    border-radius: 16px;
+    padding: 14px 16px;
+}
+
+.speed-tile {
+    border-radius: 12px;
+    padding: 10px 12px;
+    background-color: alpha(@window_fg_color, 0.045);
+}
+
+.speed-value {
+    font-size: 20px;
+    font-weight: 700;
+    font-feature-settings: "tnum" 1;
+}
+
+.speed-down-accent {
+    color: #059669;
+}
+
+.speed-up-accent {
+    color: #2563eb;
+}
+
+.speed-sub {
+    font-size: 11px;
+    opacity: 0.72;
+    font-feature-settings: "tnum" 1;
+}
+
+.iface-badge {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background-color: alpha(@window_fg_color, 0.08);
+}
+
+.log-view {
+    font-family: monospace;
+    font-size: 11px;
+    padding: 8px;
+}
+"""
+
+
+def find_ggdpi_binary() -> str | None:
+    """Locate the compiled ggdpi binary (local build first, then system paths)."""
+    script_dir = Path(__file__).resolve().parent
+    candidates = [
+        script_dir.parent / "build" / "ggdpi",
+        Path("/usr/local/bin/ggdpi"),
+        Path("/usr/bin/ggdpi"),
+    ]
+    for path in candidates:
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return shutil.which("ggdpi")
+
+
+def default_settings() -> dict:
+    return {
+        "preset": "superonline",
+        "split": True,
+        "split_pos": "2",
+        "disorder": True,
+        "fake": True,
+        "fake_ttl": 4,
+        "wrong_checksum": True,
+        "fake_sni": "www.google.com",
+        "http_host_case": True,
+        "http_host_space": True,
+        "dns_mode": "opendns",
+        "block_quic": True,
+        "firewall": "auto",
+        "verbose": True,
+        "theme": "system",
+    }
+
+
+def load_settings() -> dict:
+    cfg = default_settings()
+    try:
+        if CONFIG_FILE.is_file():
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                cfg.update(data)
+    except Exception:
+        pass
+    return cfg
+
+
+def save_settings(cfg: dict) -> None:
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        CONFIG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def detect_default_iface() -> str | None:
+    """Read /proc/net/route to find the primary internet interface."""
+    try:
+        lines = Path("/proc/net/route").read_text(encoding="utf-8").splitlines()
+        best_iface = None
+        best_metric = 1 << 30
+        for line in lines[1:]:
+            parts = line.split()
+            if len(parts) < 8:
+                continue
+            iface, dest, _gw, flags_hex = parts[0], parts[1], parts[2], parts[3]
+            metric = int(parts[6])
+            flags = int(flags_hex, 16)
+            # RTF_UP (0x1) and default route destination 00000000
+            if dest == "00000000" and (flags & 0x1) and metric < best_metric:
+                best_metric = metric
+                best_iface = iface
+        return best_iface
+    except Exception:
+        return None
+
+
+def read_net_bytes(target_iface: str | None) -> tuple[str, int, int]:
+    """Return (display_iface, rx_bytes, tx_bytes) from /proc/net/dev."""
+    try:
+        lines = Path("/proc/net/dev").read_text(encoding="utf-8").splitlines()
+    except Exception:
+        return ("—", 0, 0)
+
+    total_rx = 0
+    total_tx = 0
+    for line in lines[2:]:
+        if ":" not in line:
+            continue
+        iface, rest = line.split(":", 1)
+        iface = iface.strip()
+        cols = rest.split()
+        if len(cols) < 9:
+            continue
+        rx = int(cols[0])
+        tx = int(cols[8])
+
+        if target_iface is not None:
+            if iface == target_iface:
+                return (iface, rx, tx)
+        else:
+            if any(iface.startswith(p) for p in VIRTUAL_IFACE_PREFIXES):
+                continue
+            total_rx += rx
+            total_tx += tx
+
+    if target_iface is not None:
+        # Target disappeared (e.g. Wi-Fi reconnecting); retry aggregate
+        return read_net_bytes(None)
+    return ("tüm ağ", total_rx, total_tx)
+
+
+def format_rate_bytes(bps: float) -> str:
+    if bps < 0:
+        bps = 0.0
+    if bps < 1024:
+        return f"{bps:.0f} B/s"
+    if bps < 1024 * 1024:
+        return f"{bps / 1024:.1f} KB/s"
+    if bps < 1024 * 1024 * 1024:
+        return f"{bps / (1024 * 1024):.2f} MB/s"
+    return f"{bps / (1024 * 1024 * 1024):.2f} GB/s"
+
+
+def format_rate_mbps(bps: float) -> str:
+    mbps = max(0.0, bps) * 8.0 / 1_000_000.0
+    if mbps < 0.01:
+        return "0.00 Mbps"
+    if mbps < 10:
+        return f"{mbps:.2f} Mbps"
+    return f"{mbps:.1f} Mbps"
+
+
+def format_bytes_total(n: int) -> str:
+    val = float(max(0, n))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1024.0 or unit == "TB":
+            if unit == "B":
+                return f"{val:.0f} B"
+            return f"{val:.1f} {unit}"
+        val /= 1024.0
+    return "0 B"
+
+
+class GgdpiWindow(Adw.ApplicationWindow):
+    def __init__(self, app: Adw.Application, autostart: bool = False):
+        super().__init__(application=app, title="ggdpi")
+        self.set_default_size(480, 740)
+        self.set_size_request(390, 560)
+
+        self.binary_path = find_ggdpi_binary()
+        self.settings = load_settings()
+        self._syncing = False
+
+        # Runtime process state
+        self.state = "idle"  # idle | connecting | active | stopping
+        self.proc: subprocess.Popen | None = None
+        self.started_at: float = 0.0
+        self.tls_count: int = 0
+        self.http_count: int = 0
+
+        # Live network telemetry state
+        self._net_iface: str | None = detect_default_iface()
+        self._net_last_iface_label, self._net_last_rx, self._net_last_tx = read_net_bytes(
+            self._net_iface
+        )
+        self._net_last_ts = time.monotonic()
+        self._session_rx_total = 0
+        self._session_tx_total = 0
+        self._route_tick = 0
+
+        self._build_ui()
+        self._apply_theme(self.settings.get("theme", "system"), announce=False)
+        self._apply_settings_to_widgets()
+        self._update_ui_state()
+
+        # Start 1-second telemetry loop (speed + uptime)
+        self._telemetry_timer_id = GLib.timeout_add_seconds(1, self._on_telemetry_tick)
+
+        self.connect("close-request", self._on_close_request)
+
+        if self.binary_path is None:
+            self._append_log(
+                "[HATA] ggdpi ikili dosyası bulunamadı. Proje dizininde 'make' çalıştırın."
+            )
+            self._show_toast("ggdpi bulunamadı — önce 'make' ile derleyin")
+        else:
+            self._append_log(f"ggdpi hazır: {self.binary_path}")
+            if autostart:
+                GLib.timeout_add(250, self._autostart_once)
+
+    def _autostart_once(self) -> bool:
+        if self.state == "idle":
+            self._start_ggdpi()
+        return False
+
+    def _build_ui(self) -> None:
+        self.toast_overlay = Adw.ToastOverlay()
+        self.set_content(self.toast_overlay)
+
+        toolbar_view = Adw.ToolbarView()
+        self.toast_overlay.set_child(toolbar_view)
+
+        # Header bar
+        header = Adw.HeaderBar()
+        title_widget = Adw.WindowTitle(
+            title="ggdpi",
+            subtitle=f"Linux DPI Bypass · v{APP_VERSION}",
+        )
+        header.set_title_widget(title_widget)
+
+        # One-click Dark / Light mode switcher right in HeaderBar
+        self.theme_btn = Gtk.Button()
+        self.theme_btn.set_tooltip_text("Gece / Aydınlık Mod değiştir")
+        self.theme_btn.connect("clicked", self._on_theme_toggle_clicked)
+        header.pack_start(self.theme_btn)
+
+        dry_btn = Gtk.Button(icon_name="document-properties-symbolic")
+        dry_btn.set_tooltip_text("nftables kurallarını önizle (Dry-Run)")
+        dry_btn.connect("clicked", self._on_dry_run_clicked)
+        header.pack_end(dry_btn)
+
+        toolbar_view.add_top_bar(header)
+
+        # Scrollable content
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        toolbar_view.set_content(scrolled)
+
+        clamp = Adw.Clamp(maximum_size=520)
+        clamp.set_margin_top(14)
+        clamp.set_margin_bottom(20)
+        clamp.set_margin_start(16)
+        clamp.set_margin_end(16)
+        scrolled.set_child(clamp)
+
+        root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        clamp.set_child(root_box)
+
+        # === Hero One-Click Toggle Card ===
+        hero_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        hero_card.add_css_class("card")
+        hero_card.add_css_class("hero-card")
+        root_box.append(hero_card)
+
+        self.power_btn = Gtk.Button()
+        self.power_btn.set_halign(Gtk.Align.CENTER)
+        self.power_btn.add_css_class("power-btn")
+        self.power_btn.add_css_class("power-btn-idle")
+        self.power_btn.set_tooltip_text("Tek tıkla başlat / durdur")
+        self.power_btn.connect("clicked", self._on_power_clicked)
+
+        btn_inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        btn_inner.set_halign(Gtk.Align.CENTER)
+        btn_inner.set_valign(Gtk.Align.CENTER)
+
+        self.power_icon = Gtk.Image.new_from_icon_name("system-shutdown-symbolic")
+        self.power_icon.set_pixel_size(38)
+        self.power_spinner = Gtk.Spinner()
+        self.power_spinner.set_size_request(34, 34)
+        self.power_spinner.set_visible(False)
+
+        self.power_btn_label = Gtk.Label(label="BAŞLAT")
+        self.power_btn_label.add_css_class("caption-heading")
+
+        btn_inner.append(self.power_icon)
+        btn_inner.append(self.power_spinner)
+        btn_inner.append(self.power_btn_label)
+        self.power_btn.set_child(btn_inner)
+        hero_card.append(self.power_btn)
+
+        self.status_title = Gtk.Label(label="ggdpi Kapalı")
+        self.status_title.add_css_class("status-title")
+        hero_card.append(self.status_title)
+
+        self.status_pill = Gtk.Label(label="Hazır — Tek tıkla başlatın")
+        self.status_pill.set_halign(Gtk.Align.CENTER)
+        self.status_pill.add_css_class("status-pill")
+        self.status_pill.add_css_class("status-pill-idle")
+        hero_card.append(self.status_pill)
+
+        self.stats_label = Gtk.Label(label="")
+        self.stats_label.add_css_class("dim-label")
+        self.stats_label.add_css_class("caption")
+        self.stats_label.set_visible(False)
+        hero_card.append(self.stats_label)
+
+        # === Live Internet Speed Card ===
+        speed_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        speed_card.add_css_class("card")
+        speed_card.add_css_class("speed-card")
+        root_box.append(speed_card)
+
+        speed_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        speed_title = Gtk.Label(label="Anlık İnternet Hızı")
+        speed_title.add_css_class("heading")
+        speed_title.set_halign(Gtk.Align.START)
+        speed_title.set_hexpand(True)
+        speed_hdr.append(speed_title)
+
+        self.iface_badge = Gtk.Label(label=self._net_last_iface_label)
+        self.iface_badge.add_css_class("iface-badge")
+        speed_hdr.append(self.iface_badge)
+        speed_card.append(speed_hdr)
+
+        tiles_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        tiles_box.set_homogeneous(True)
+        speed_card.append(tiles_box)
+
+        # Download tile
+        dl_tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        dl_tile.add_css_class("speed-tile")
+        dl_hdr = Gtk.Label(label="↓ İndirme")
+        dl_hdr.add_css_class("caption-heading")
+        dl_hdr.add_css_class("speed-down-accent")
+        dl_hdr.set_halign(Gtk.Align.START)
+        self.dl_rate_label = Gtk.Label(label="0 B/s")
+        self.dl_rate_label.add_css_class("speed-value")
+        self.dl_rate_label.set_halign(Gtk.Align.START)
+        self.dl_mbps_label = Gtk.Label(label="0.00 Mbps")
+        self.dl_mbps_label.add_css_class("speed-sub")
+        self.dl_mbps_label.set_halign(Gtk.Align.START)
+        dl_tile.append(dl_hdr)
+        dl_tile.append(self.dl_rate_label)
+        dl_tile.append(self.dl_mbps_label)
+        tiles_box.append(dl_tile)
+
+        # Upload tile
+        ul_tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        ul_tile.add_css_class("speed-tile")
+        ul_hdr = Gtk.Label(label="↑ Yükleme")
+        ul_hdr.add_css_class("caption-heading")
+        ul_hdr.add_css_class("speed-up-accent")
+        ul_hdr.set_halign(Gtk.Align.START)
+        self.ul_rate_label = Gtk.Label(label="0 B/s")
+        self.ul_rate_label.add_css_class("speed-value")
+        self.ul_rate_label.set_halign(Gtk.Align.START)
+        self.ul_mbps_label = Gtk.Label(label="0.00 Mbps")
+        self.ul_mbps_label.add_css_class("speed-sub")
+        self.ul_mbps_label.set_halign(Gtk.Align.START)
+        ul_tile.append(ul_hdr)
+        ul_tile.append(self.ul_rate_label)
+        ul_tile.append(self.ul_mbps_label)
+        tiles_box.append(ul_tile)
+
+        self.traffic_total_label = Gtk.Label(label="Oturum verisi: ↓ 0 B · ↑ 0 B")
+        self.traffic_total_label.add_css_class("speed-sub")
+        self.traffic_total_label.set_halign(Gtk.Align.START)
+        speed_card.append(self.traffic_total_label)
+
+        # === Preset Selector ===
+        preset_group = Adw.PreferencesGroup(
+            title="Hızlı Profil",
+            description="İnternet servis sağlayıcına uygun hazır profili seç",
+        )
+        root_box.append(preset_group)
+
+        self.preset_row = Adw.ComboRow(title="ISS Profili")
+        self.preset_row.set_model(Gtk.StringList.new([p[1] for p in PRESETS]))
+        self.preset_row.connect("notify::selected", self._on_preset_changed)
+        preset_group.add(self.preset_row)
+
+        # === Collapsible Advanced Settings ===
+        adv_group = Adw.PreferencesGroup()
+        root_box.append(adv_group)
+
+        self.adv_expander = Adw.ExpanderRow(
+            title="Gelişmiş DPI ve Görünüm Ayarları",
+            subtitle="Parçalama, TTL, DNS yönlendirme, QUIC ve tema seçimi",
+        )
+        adv_group.add(self.adv_expander)
+
+        self.theme_row = Adw.ComboRow(title="Uygulama Teması")
+        self.theme_row.set_model(Gtk.StringList.new([t[1] for t in THEME_OPTIONS]))
+        self.theme_row.connect("notify::selected", self._on_theme_row_changed)
+        self.adv_expander.add_row(self.theme_row)
+
+        self.split_row = Adw.SwitchRow(
+            title="TLS / HTTP Parçalama (--split)",
+            subtitle="ClientHello ve HTTP isteklerini 2 TCP segmentine böler",
+        )
+        self.split_row.connect("notify::active", self._on_manual_setting_changed)
+        self.adv_expander.add_row(self.split_row)
+
+        self.split_pos_row = Adw.ComboRow(title="Bölme Noktası (--split-pos)")
+        self.split_pos_row.set_model(
+            Gtk.StringList.new([label for _, label in SPLIT_POS_OPTIONS])
+        )
+        self.split_pos_row.connect("notify::selected", self._on_manual_setting_changed)
+        self.adv_expander.add_row(self.split_pos_row)
+
+        self.disorder_row = Adw.SwitchRow(
+            title="Ters Sıra Gönder (--disorder)",
+            subtitle="2. parçayı 1. parçadan önce ileterek DPI analizini şaşırtır",
+        )
+        self.disorder_row.connect("notify::active", self._on_manual_setting_changed)
+        self.adv_expander.add_row(self.disorder_row)
+
+        self.fake_row = Adw.SwitchRow(
+            title="Sahte Paket Enjeksiyonu (--fake)",
+            subtitle="Gerçek paketten önce düşük TTL'li yem paket gönderir",
+        )
+        self.fake_row.connect("notify::active", self._on_manual_setting_changed)
+        self.adv_expander.add_row(self.fake_row)
+
+        self.ttl_row = Adw.SpinRow.new_with_range(1, 64, 1)
+        self.ttl_row.set_title("Sahte Paket TTL (--fake-ttl)")
+        self.ttl_row.set_subtitle("Superonline/TT için önerilen: 3–5")
+        self.ttl_row.connect("notify::value", self._on_manual_setting_changed)
+        self.adv_expander.add_row(self.ttl_row)
+
+        self.wrong_csum_row = Adw.SwitchRow(
+            title="Hatalı TCP Checksum (--wrong-checksum)",
+            subtitle="Sahte paketin sağlama toplamını kasıtlı olarak bozar",
+        )
+        self.wrong_csum_row.connect("notify::active", self._on_manual_setting_changed)
+        self.adv_expander.add_row(self.wrong_csum_row)
+
+        self.fake_sni_row = Adw.EntryRow(title="Sahte SNI (--fake-sni)")
+        self.fake_sni_row.connect("changed", self._on_misc_setting_changed)
+        self.adv_expander.add_row(self.fake_sni_row)
+
+        self.http_case_row = Adw.SwitchRow(
+            title="HTTP Host Harf Karıştır (--http-host-case)",
+            subtitle="Host: başlığını hOsT: şeklinde yazar",
+        )
+        self.http_case_row.connect("notify::active", self._on_manual_setting_changed)
+        self.adv_expander.add_row(self.http_case_row)
+
+        self.http_space_row = Adw.SwitchRow(
+            title="HTTP Host Boşluk Değiştir (--http-host-space)",
+            subtitle="TCP uzunluğunu bozmadan Host boşluğunu değiştirir",
+        )
+        self.http_space_row.connect("notify::active", self._on_manual_setting_changed)
+        self.adv_expander.add_row(self.http_space_row)
+
+        self.dns_row = Adw.ComboRow(
+            title="Temiz DNS Yönlendirme (--dns-addr)",
+            subtitle="ISS DNS zehirlenmesini (Discord dahil) otomatik aşar",
+        )
+        self.dns_row.set_model(Gtk.StringList.new([opt[1] for opt in DNS_OPTIONS]))
+        self.dns_row.connect("notify::selected", self._on_misc_setting_changed)
+        self.adv_expander.add_row(self.dns_row)
+
+        self.quic_row = Adw.SwitchRow(
+            title="QUIC / UDP 443 Engelle (--block-quic)",
+            subtitle="Discord ve tarayıcıları anında TCP 443'e geçirir (ses etkilenmez)",
+        )
+        self.quic_row.connect("notify::active", self._on_misc_setting_changed)
+        self.adv_expander.add_row(self.quic_row)
+
+        self.fw_row = Adw.ComboRow(title="Güvenlik Duvarı (--firewall)")
+        self.fw_row.set_model(
+            Gtk.StringList.new([label for _, label in FIREWALL_OPTIONS])
+        )
+        self.fw_row.connect("notify::selected", self._on_misc_setting_changed)
+        self.adv_expander.add_row(self.fw_row)
+
+        self.verbose_row = Adw.SwitchRow(
+            title="Ayrıntılı Log (-v)",
+            subtitle="Yakalanan SNI ve HTTP Host kayıtlarını canlı gösterir",
+        )
+        self.verbose_row.connect("notify::active", self._on_misc_setting_changed)
+        self.adv_expander.add_row(self.verbose_row)
+
+        # === Collapsible Live Logs ===
+        log_group = Adw.PreferencesGroup()
+        root_box.append(log_group)
+
+        self.log_expander = Adw.ExpanderRow(
+            title="Canlı Günlük (Log)",
+            subtitle="nftables ve yakalanan bağlantı kayıtları",
+        )
+        clear_btn = Gtk.Button(label="Temizle")
+        clear_btn.set_valign(Gtk.Align.CENTER)
+        clear_btn.add_css_class("flat")
+        clear_btn.connect("clicked", self._on_clear_logs)
+        self.log_expander.add_suffix(clear_btn)
+        log_group.add(self.log_expander)
+
+        log_scroll = Gtk.ScrolledWindow()
+        log_scroll.set_min_content_height(160)
+        log_scroll.set_max_content_height(240)
+        log_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+
+        self.log_view = Gtk.TextView()
+        self.log_view.set_editable(False)
+        self.log_view.set_cursor_visible(False)
+        self.log_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.log_view.add_css_class("log-view")
+        self.log_buffer = self.log_view.get_buffer()
+        log_scroll.set_child(self.log_view)
+
+        log_row = Adw.PreferencesRow()
+        log_row.set_activatable(False)
+        log_row.set_child(log_scroll)
+        self.log_expander.add_row(log_row)
+
+        # Note: theme_row stays editable even while DPI is active!
+        self._editable_rows = [
+            self.preset_row,
+            self.split_row,
+            self.split_pos_row,
+            self.disorder_row,
+            self.fake_row,
+            self.ttl_row,
+            self.wrong_csum_row,
+            self.fake_sni_row,
+            self.http_case_row,
+            self.http_space_row,
+            self.dns_row,
+            self.quic_row,
+            self.fw_row,
+            self.verbose_row,
+        ]
+
+    # === Theme management (Dark / Light / System) ===
+    def _apply_theme(self, mode: str, announce: bool = True) -> None:
+        sm = Adw.StyleManager.get_default()
+        if mode == "dark":
+            sm.set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        elif mode == "light":
+            sm.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
+        else:
+            mode = "system"
+            sm.set_color_scheme(Adw.ColorScheme.DEFAULT)
+
+        self.settings["theme"] = mode
+        save_settings(self.settings)
+
+        is_dark = sm.get_dark()
+        if is_dark:
+            self.theme_btn.set_icon_name("weather-clear-symbolic")
+            self.theme_btn.set_tooltip_text("Aydınlık Moda geç")
+        else:
+            self.theme_btn.set_icon_name("weather-clear-night-symbolic")
+            self.theme_btn.set_tooltip_text("Gece Moduna geç")
+
+        prev_sync = self._syncing
+        self._syncing = True
+        try:
+            idx = next((i for i, t in enumerate(THEME_OPTIONS) if t[0] == mode), 0)
+            self.theme_row.set_selected(idx)
+        finally:
+            self._syncing = prev_sync
+
+        if announce:
+            if mode == "dark":
+                self._show_toast("Gece modu açıldı")
+            elif mode == "light":
+                self._show_toast("Aydınlık mod açıldı")
+            else:
+                self._show_toast("Sistem teması seçildi")
+
+    def _on_theme_toggle_clicked(self, _btn) -> None:
+        is_dark = Adw.StyleManager.get_default().get_dark()
+        self._apply_theme("light" if is_dark else "dark", announce=True)
+
+    def _on_theme_row_changed(self, _row, _pspec) -> None:
+        if self._syncing:
+            return
+        mode = THEME_OPTIONS[self.theme_row.get_selected()][0]
+        self._apply_theme(mode, announce=True)
+
+    # === Live Network Speed & Uptime Telemetry ===
+    def _on_telemetry_tick(self) -> bool:
+        self._route_tick += 1
+        if self._route_tick % 5 == 0:
+            new_iface = detect_default_iface()
+            if new_iface != self._net_iface:
+                self._net_iface = new_iface
+                lbl, rx, tx = read_net_bytes(self._net_iface)
+                self._net_last_iface_label = lbl
+                self._net_last_rx = rx
+                self._net_last_tx = tx
+                self._net_last_ts = time.monotonic()
+
+        now = time.monotonic()
+        dt = max(0.2, now - self._net_last_ts)
+        lbl, rx, tx = read_net_bytes(self._net_iface)
+
+        drx = rx - self._net_last_rx
+        dtx = tx - self._net_last_tx
+        if drx < 0 or lbl != self._net_last_iface_label:
+            drx = 0
+        if dtx < 0 or lbl != self._net_last_iface_label:
+            dtx = 0
+
+        self._net_last_iface_label = lbl
+        self._net_last_rx = rx
+        self._net_last_tx = tx
+        self._net_last_ts = now
+
+        rx_rate = drx / dt
+        tx_rate = dtx / dt
+
+        self._session_rx_total += drx
+        self._session_tx_total += dtx
+
+        self.iface_badge.set_label(lbl)
+        self.dl_rate_label.set_label(format_rate_bytes(rx_rate))
+        self.dl_mbps_label.set_label(format_rate_mbps(rx_rate))
+        self.ul_rate_label.set_label(format_rate_bytes(tx_rate))
+        self.ul_mbps_label.set_label(format_rate_mbps(tx_rate))
+        self.traffic_total_label.set_label(
+            f"Oturum verisi: ↓ {format_bytes_total(self._session_rx_total)}"
+            f" · ↑ {format_bytes_total(self._session_tx_total)}"
+        )
+
+        if self.state == "active":
+            self._refresh_stats_label()
+
+        return True
+
+    def _apply_settings_to_widgets(self) -> None:
+        self._syncing = True
+        try:
+            preset_key = self.settings.get("preset", "superonline")
+            preset_idx = next(
+                (i for i, p in enumerate(PRESETS) if p[0] == preset_key), 0
+            )
+            self.preset_row.set_selected(preset_idx)
+            self.preset_row.set_subtitle(PRESETS[preset_idx][2])
+
+            theme_key = self.settings.get("theme", "system")
+            theme_idx = next(
+                (i for i, t in enumerate(THEME_OPTIONS) if t[0] == theme_key), 0
+            )
+            self.theme_row.set_selected(theme_idx)
+
+            self.split_row.set_active(bool(self.settings.get("split", True)))
+            split_pos = str(self.settings.get("split_pos", "2"))
+            sp_idx = next(
+                (i for i, opt in enumerate(SPLIT_POS_OPTIONS) if opt[0] == split_pos), 0
+            )
+            self.split_pos_row.set_selected(sp_idx)
+            self.disorder_row.set_active(bool(self.settings.get("disorder", True)))
+
+            self.fake_row.set_active(bool(self.settings.get("fake", True)))
+            self.ttl_row.set_value(int(self.settings.get("fake_ttl", 4)))
+            self.wrong_csum_row.set_active(
+                bool(self.settings.get("wrong_checksum", True))
+            )
+            self.fake_sni_row.set_text(
+                str(self.settings.get("fake_sni", "www.google.com"))
+            )
+
+            self.http_case_row.set_active(
+                bool(self.settings.get("http_host_case", True))
+            )
+            self.http_space_row.set_active(
+                bool(self.settings.get("http_host_space", True))
+            )
+
+            dns_mode = str(self.settings.get("dns_mode", "opendns"))
+            dns_idx = next(
+                (i for i, opt in enumerate(DNS_OPTIONS) if opt[0] == dns_mode), 0
+            )
+            self.dns_row.set_selected(dns_idx)
+            self.quic_row.set_active(bool(self.settings.get("block_quic", True)))
+
+            fw = str(self.settings.get("firewall", "auto"))
+            fw_idx = next(
+                (i for i, opt in enumerate(FIREWALL_OPTIONS) if opt[0] == fw), 0
+            )
+            self.fw_row.set_selected(fw_idx)
+            self.verbose_row.set_active(bool(self.settings.get("verbose", True)))
+        finally:
+            self._syncing = False
+
+    def _read_widgets_to_settings(self) -> None:
+        preset_idx = self.preset_row.get_selected()
+        self.settings["preset"] = PRESETS[preset_idx][0]
+        self.settings["split"] = self.split_row.get_active()
+        self.settings["split_pos"] = SPLIT_POS_OPTIONS[
+            self.split_pos_row.get_selected()
+        ][0]
+        self.settings["disorder"] = self.disorder_row.get_active()
+        self.settings["fake"] = self.fake_row.get_active()
+        self.settings["fake_ttl"] = int(self.ttl_row.get_value())
+        self.settings["wrong_checksum"] = self.wrong_csum_row.get_active()
+        self.settings["fake_sni"] = (
+            self.fake_sni_row.get_text().strip() or "www.google.com"
+        )
+        self.settings["http_host_case"] = self.http_case_row.get_active()
+        self.settings["http_host_space"] = self.http_space_row.get_active()
+        self.settings["dns_mode"] = DNS_OPTIONS[self.dns_row.get_selected()][0]
+        self.settings["block_quic"] = self.quic_row.get_active()
+        self.settings["firewall"] = FIREWALL_OPTIONS[self.fw_row.get_selected()][0]
+        self.settings["verbose"] = self.verbose_row.get_active()
+        save_settings(self.settings)
+
+    def _on_preset_changed(self, _row, _pspec) -> None:
+        if self._syncing:
+            return
+        idx = self.preset_row.get_selected()
+        key, _title, desc, values = PRESETS[idx]
+        self.preset_row.set_subtitle(desc)
+        self.settings["preset"] = key
+        if values is not None:
+            self.settings.update(values)
+            self._apply_settings_to_widgets()
+        save_settings(self.settings)
+
+    def _on_manual_setting_changed(self, *_args) -> None:
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            custom_idx = len(PRESETS) - 1
+            self.preset_row.set_selected(custom_idx)
+            self.preset_row.set_subtitle(PRESETS[custom_idx][2])
+        finally:
+            self._syncing = False
+        self._read_widgets_to_settings()
+
+    def _on_misc_setting_changed(self, *_args) -> None:
+        if self._syncing:
+            return
+        self._read_widgets_to_settings()
+
+    def _build_cli_args(self) -> list[str]:
+        self._read_widgets_to_settings()
+        args: list[str] = []
+
+        preset = self.settings["preset"]
+        if preset != "custom":
+            args.extend(["--preset", preset])
+        else:
+            if self.settings["split"]:
+                args.extend(["--split", "--split-pos", self.settings["split_pos"]])
+                if self.settings["disorder"]:
+                    args.append("--disorder")
+            if self.settings["fake"]:
+                args.extend(["--fake", "--fake-ttl", str(self.settings["fake_ttl"])])
+                if self.settings["wrong_checksum"]:
+                    args.append("--wrong-checksum")
+            if self.settings["http_host_case"]:
+                args.append("--http-host-case")
+            if self.settings["http_host_space"]:
+                args.append("--http-host-space")
+
+        fake_sni = self.settings["fake_sni"]
+        if fake_sni and fake_sni != "www.google.com":
+            args.extend(["--fake-sni", fake_sni])
+
+        dns_mode = self.settings.get("dns_mode", "opendns")
+        dns_entry = next((o for o in DNS_OPTIONS if o[0] == dns_mode), DNS_OPTIONS[0])
+        if dns_entry[2]:
+            args.extend(["--dns-addr", dns_entry[2], "--dns-port", str(dns_entry[3])])
+        else:
+            args.append("--no-dns-redirect")
+
+        if self.settings.get("block_quic", True):
+            args.append("--block-quic")
+        else:
+            args.append("--no-block-quic")
+
+        fw = self.settings["firewall"]
+        if fw != "auto":
+            args.extend(["--firewall", fw])
+
+        if self.settings["verbose"]:
+            args.append("--verbose")
+
+        return args
+
+    def _show_toast(self, message: str) -> None:
+        self.toast_overlay.add_toast(Adw.Toast.new(message))
+
+    def _append_log(self, line: str) -> None:
+        end_iter = self.log_buffer.get_end_iter()
+        self.log_buffer.insert(end_iter, line.rstrip("\n") + "\n")
+
+        line_count = self.log_buffer.get_line_count()
+        if line_count > 500:
+            start = self.log_buffer.get_start_iter()
+            cutoff = self.log_buffer.get_iter_at_line(line_count - 500)[1]
+            self.log_buffer.delete(start, cutoff)
+
+        mark = self.log_buffer.create_mark(None, self.log_buffer.get_end_iter(), False)
+        self.log_view.scroll_to_mark(mark, 0.0, False, 0.0, 1.0)
+        self.log_buffer.delete_mark(mark)
+
+    def _on_clear_logs(self, _btn) -> None:
+        self.log_buffer.set_text("")
+
+    def _on_dry_run_clicked(self, _btn) -> None:
+        if self.binary_path is None:
+            self._show_toast("ggdpi bulunamadı")
+            return
+        args = self._build_cli_args()
+        if not any(
+            a in args
+            for a in (
+                "--preset",
+                "--split",
+                "--fake",
+                "--http-host-case",
+                "--http-host-space",
+            )
+        ):
+            self._show_toast("En az bir DPI tekniği veya profil seçin")
+            return
+
+        try:
+            res = subprocess.run(
+                [self.binary_path, *args, "--dry-run"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.log_expander.set_expanded(True)
+            self._append_log("--- Dry-Run Önizleme ---")
+            if res.stderr:
+                for ln in res.stderr.splitlines():
+                    self._append_log(ln)
+            if res.stdout:
+                for ln in res.stdout.splitlines():
+                    self._append_log(ln)
+            self._show_toast("Kurallar günlük alanında gösterildi")
+        except Exception as exc:
+            self._append_log(f"[HATA] Dry-run başarısız: {exc}")
+
+    def _update_ui_state(self) -> None:
+        for css in ("power-btn-idle", "power-btn-connecting", "power-btn-active"):
+            self.power_btn.remove_css_class(css)
+        for css in ("status-pill-idle", "status-pill-connecting", "status-pill-active"):
+            self.status_pill.remove_css_class(css)
+
+        editable = self.state == "idle"
+        for row in self._editable_rows:
+            row.set_sensitive(editable)
+
+        if self.state == "idle":
+            self.power_btn.set_sensitive(self.binary_path is not None)
+            self.power_btn.add_css_class("power-btn-idle")
+            self.power_icon.set_from_icon_name("system-shutdown-symbolic")
+            self.power_icon.set_visible(True)
+            self.power_spinner.stop()
+            self.power_spinner.set_visible(False)
+            self.power_btn_label.set_label("BAŞLAT")
+            self.status_title.set_label("ggdpi Kapalı")
+            self.status_pill.set_label("Hazır — Tek tıkla başlatın")
+            self.status_pill.add_css_class("status-pill-idle")
+            self.stats_label.set_visible(False)
+
+        elif self.state == "connecting":
+            self.power_btn.set_sensitive(True)
+            self.power_btn.add_css_class("power-btn-connecting")
+            self.power_icon.set_visible(False)
+            self.power_spinner.set_visible(True)
+            self.power_spinner.start()
+            self.power_btn_label.set_label("İPTAL")
+            self.status_title.set_label("Başlatılıyor...")
+            self.status_pill.set_label("Yönetici şifresi / yetkilendirme bekleniyor")
+            self.status_pill.add_css_class("status-pill-connecting")
+            self.stats_label.set_visible(False)
+
+        elif self.state == "active":
+            self.power_btn.set_sensitive(True)
+            self.power_btn.add_css_class("power-btn-active")
+            self.power_icon.set_from_icon_name("security-high-symbolic")
+            self.power_icon.set_visible(True)
+            self.power_spinner.stop()
+            self.power_spinner.set_visible(False)
+            self.power_btn_label.set_label("DURDUR")
+            self.status_title.set_label("ggdpi Aktif")
+            self.status_pill.set_label("Bağlı · DPI koruması çalışıyor")
+            self.status_pill.add_css_class("status-pill-active")
+            self.stats_label.set_visible(True)
+            self._refresh_stats_label()
+
+        elif self.state == "stopping":
+            self.power_btn.set_sensitive(False)
+            self.power_btn.add_css_class("power-btn-connecting")
+            self.power_icon.set_visible(False)
+            self.power_spinner.set_visible(True)
+            self.power_spinner.start()
+            self.power_btn_label.set_label("...")
+            self.status_title.set_label("Durduruluyor...")
+            self.status_pill.set_label("nftables kuralları temizleniyor")
+            self.status_pill.add_css_class("status-pill-connecting")
+
+    def _refresh_stats_label(self) -> None:
+        elapsed = max(0, int(time.monotonic() - self.started_at))
+        hrs, rem = divmod(elapsed, 3600)
+        mins, secs = divmod(rem, 60)
+        uptime = f"{hrs:02d}:{mins:02d}:{secs:02d}"
+        if self.settings.get("verbose", True):
+            self.stats_label.set_label(
+                f"Süre: {uptime}  ·  TLS: {self.tls_count}  ·  HTTP: {self.http_count}"
+            )
+        else:
+            self.stats_label.set_label(f"Çalışma süresi: {uptime}")
+
+    def _on_power_clicked(self, _btn) -> None:
+        if self.state == "idle":
+            self._start_ggdpi()
+        elif self.state in ("connecting", "active"):
+            self._stop_ggdpi()
+
+    def _start_ggdpi(self) -> None:
+        if self.binary_path is None:
+            self._show_toast("ggdpi ikili dosyası bulunamadı")
+            return
+
+        cli_args = self._build_cli_args()
+        if not any(
+            a in cli_args
+            for a in (
+                "--preset",
+                "--split",
+                "--fake",
+                "--http-host-case",
+                "--http-host-space",
+            )
+        ):
+            self._show_toast("En az bir DPI tekniği veya ISS profili seçin")
+            return
+
+        cmd = [self.binary_path, "--exit-on-stdin-eof", *cli_args]
+        if os.geteuid() != 0:
+            pkexec = shutil.which("pkexec")
+            if pkexec is None:
+                self._show_toast("pkexec bulunamadı (polkit kurulu olmalı)")
+                return
+            cmd = [pkexec, *cmd]
+
+        self.tls_count = 0
+        self.http_count = 0
+        self.state = "connecting"
+        self._update_ui_state()
+        self._append_log(f"Komut başlatılıyor: {' '.join(cmd)}")
+
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+        except Exception as exc:
+            self.state = "idle"
+            self.proc = None
+            self._update_ui_state()
+            self._append_log(f"[HATA] Başlatılamadı: {exc}")
+            self._show_toast("Başlatma hatası")
+            return
+
+        t = threading.Thread(target=self._reader_thread, args=(self.proc,), daemon=True)
+        t.start()
+
+    def _reader_thread(self, proc: subprocess.Popen) -> None:
+        assert proc.stdout is not None
+        try:
+            for line in proc.stdout:
+                GLib.idle_add(self._on_proc_output, proc, line)
+        except Exception:
+            pass
+        rc = proc.wait()
+        GLib.idle_add(self._on_proc_exit, proc, rc)
+
+    def _on_proc_output(self, proc: subprocess.Popen, line: str) -> bool:
+        if proc is not self.proc:
+            return False
+
+        self._append_log(line)
+
+        if "Running!" in line and self.state == "connecting":
+            self.state = "active"
+            self.started_at = time.monotonic()
+            self._session_rx_total = 0
+            self._session_tx_total = 0
+            self._update_ui_state()
+            self._show_toast("ggdpi başlatıldı")
+        elif "TLS ClientHello" in line:
+            self.tls_count += 1
+        elif "HTTP Request" in line:
+            self.http_count += 1
+
+        return False
+
+    def _on_proc_exit(self, proc: subprocess.Popen, rc: int) -> bool:
+        if proc is not self.proc:
+            return False
+
+        prev_state = self.state
+        self.proc = None
+        self.state = "idle"
+        self._update_ui_state()
+
+        if prev_state == "stopping":
+            self._show_toast("Durduruldu — güvenlik duvarı kuralları temizlendi")
+        elif rc == 126:
+            self._append_log("[BİLGİ] Yönetici yetkilendirmesi iptal edildi.")
+            self._show_toast("Yetkilendirme iptal edildi")
+        elif rc == 127:
+            self._append_log("[HATA] Yetkilendirme başarısız veya komut çalıştırılamadı.")
+            self._show_toast("Yetkilendirme başarısız")
+        elif rc != 0:
+            self._append_log(f"[HATA] ggdpi hata koduyla sonlandı: {rc}")
+            self.log_expander.set_expanded(True)
+            self._show_toast(f"ggdpi hata ile kapandı (kod {rc})")
+        else:
+            self._show_toast("ggdpi durduruldu")
+
+        return False
+
+    def _stop_ggdpi(self, wait_sync: bool = False) -> None:
+        proc = self.proc
+        if proc is None:
+            self.state = "idle"
+            self._update_ui_state()
+            return
+
+        was_connecting = self.state == "connecting"
+        self.state = "stopping"
+        self._update_ui_state()
+
+        if proc.stdin is not None:
+            try:
+                proc.stdin.write("q\n")
+                proc.stdin.flush()
+            except Exception:
+                pass
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+
+        if was_connecting:
+            try:
+                proc.terminate()
+            except PermissionError:
+                pass
+            except Exception:
+                pass
+
+        if wait_sync:
+            try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                pass
+
+    def _on_close_request(self, _win) -> bool:
+        if self._telemetry_timer_id is not None:
+            GLib.source_remove(self._telemetry_timer_id)
+            self._telemetry_timer_id = None
+        if self.proc is not None and self.proc.poll() is None:
+            self._stop_ggdpi(wait_sync=True)
+        return False
+
+
+class GgdpiApp(Adw.Application):
+    def __init__(self, autostart: bool = False):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        self.autostart = autostart
+
+    def do_startup(self) -> None:
+        Adw.Application.do_startup(self)
+
+        css_provider = Gtk.CssProvider()
+        css_provider.load_from_string(CUSTOM_CSS)
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(
+                display, css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+
+        icon_dir = Path(__file__).resolve().parent.parent / "assets"
+        if display is not None and icon_dir.is_dir():
+            theme = Gtk.IconTheme.get_for_display(display)
+            theme.add_search_path(str(icon_dir))
+        Gtk.Window.set_default_icon_name("ggdpi")
+
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, self._on_unix_signal)
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, self._on_unix_signal)
+
+    def _on_unix_signal(self) -> bool:
+        win = self.props.active_window
+        if isinstance(win, GgdpiWindow):
+            win.close()
+        else:
+            self.quit()
+        return GLib.SOURCE_REMOVE
+
+    def do_activate(self) -> None:
+        win = self.props.active_window
+        if not win:
+            win = GgdpiWindow(self, autostart=self.autostart)
+        win.present()
+
+
+def main() -> int:
+    autostart = "--autostart" in sys.argv
+    filtered_argv = [a for a in sys.argv if a != "--autostart"]
+    app = GgdpiApp(autostart=autostart)
+    return app.run(filtered_argv)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

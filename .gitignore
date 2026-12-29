@@ -1,0 +1,23 @@
+# Build artifacts
+build/
+*.o
+*.a
+*.so
+*.out
+ggdpi
+test_ggdpi
+test_ggdpi_asan
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Tooling & editors
+compile_commands.json
+.cache/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
